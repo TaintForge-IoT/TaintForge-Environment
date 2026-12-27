@@ -1,6 +1,7 @@
 """Separate a verified warm coordinator's completion from its child findings."""
 from __future__ import annotations
 
+from ._platform import platform_module
 import json
 from pathlib import Path
 
@@ -38,7 +39,7 @@ def completed_coordinator(artifacts, contract, guest_exit_code, timed_out):
         require(isinstance(item, dict), 'missing or invalid object: '+key)
         return item
 
-    from .afl_warm import validate
+    validate = platform_module("afl_warm").validate
     warm = validate(runtime['afl_warm'])
     binding = read('capsule_binding.json')
     capsule = read('capsule_result.json')
@@ -68,7 +69,8 @@ def completed_coordinator(artifacts, contract, guest_exit_code, timed_out):
     require(resources.get('status') == 'verified' and resources.get('tree_empty') is True,
             'service cleanup not verified')
     require(object_field(capsule, 'hardening').get('status') == 'verified', 'hardening not verified')
-    from . import afl_capsule, capsule_control
+    afl_capsule = platform_module("afl_capsule")
+    capsule_control = platform_module("capsule_control")
     if afl_capsule.enabled(warm):
         capsule_control.validate(binding.get('settings', {}).get('control_guard'))
         admitted = afl_capsule.verify_ready({'capsule_checkpoint': capsule.get('afl_checkpoint'),

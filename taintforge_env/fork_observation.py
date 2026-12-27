@@ -11,7 +11,7 @@ import shlex
 import signal
 import stat
 
-from unpacker.unpack import private_fork_transition
+from ._compat.fork import private_fork_transition
 from . import fork_file
 from .phase1_runtime import iter_phase1_events, Phase1RuntimeError
 

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.so
+*.so.runtime.json
+*.o
+/build/
+/workdir/
+.pytest_cache/
+.venv/
+.taintforge-backups/
+*.bak
+/samples/c2_record_client_x86_64
+/samples/qemu_smoke/arm_write_exit
+/samples/qemu_smoke/mipsel_write_exit
+/samples/qemu_smoke/arm_connect_loopback

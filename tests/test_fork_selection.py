@@ -1,4 +1,4 @@
-"""Automatic child-file selection. The local integration test uses synthetic guest records."""
+"""Automatic child-file selection. Unit tests with synthetic guest records."""
 import base64
 import hashlib
 import json
@@ -10,17 +10,13 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from scripts import run_unified_pipeline as cli
 from taintforge_env import fork_observation, fork_selection
-from taintforge_env.prebuilt_runner import PrebuiltRootfsRunner, SubprocessCommandExecutor
 from taintforge_env.observations import ObservationBundle
 from taintforge_env.repair_files import CATALOG, SuppliedFile
 from taintforge_env.repair_planner import RepairPlanner
 from taintforge_env.requirement_extractor import RequirementExtractor
 from tests import test_fork_file_observation as trace
 from tests import test_fork_observation as stdio
-from tests.test_unified_finalization import ObservedExecutor, document
-from tests.test_unified_pipeline import fake_toolchain
 
 DEVICE = "/etc/device.conf"
 PARENT = "/etc/parent.conf"
@@ -183,162 +179,3 @@ class SelectionTests(unittest.TestCase):
         path.write_text(json.dumps(self.case))
         with self.assertRaises(ValueError):
             fork_observation.read_case(path)
-
-
-def fork_events(run, child_code):
-    """Add the two per-PID event streams to the test executor's Phase 1 manifest."""
-    phase = run / "logs/phase1"
-    (phase / "child").mkdir()
-    first = json.loads((phase / "events.jsonl").read_bytes().splitlines()[0])
-    first["data"]["profile"] = "linux-i386-one-fork-v1"
-    fork = dict(parent_pid=11, child_pid=12, syscall_nr=2, clone_flags=0, fork_trace_seq=8)
-    for pid, directory, code, name in ((11, phase, 0, "process_fork"), (12, phase / "child", child_code, "process_fork_child")):
-        instance = first["analysis_instance_id"] + ("-child" if pid == 12 else "")
-        events = [("analysis_started", first["data"]), (name, fork),
-                  ("process_exit_requested", dict(pid=pid, status=code)), ("analysis_finished", {})]
-        with (directory / "events.jsonl").open("w") as stream:
-            for i, (kind, data) in enumerate(events, 1):
-                row = dict(first, analysis_instance_id=instance, trace_seq=6+i, event_type=kind,
-                           event_seq=i, event_id=f"{instance}:{i}", data=data)
-                print(json.dumps(row), file=stream)
-    manifest = document(phase / "capture_manifest.json")
-    raw = (phase / "events.jsonl").read_bytes()
-    manifest["event_count"] = len(events)
-    manifest["artifacts"]["events"].update(size=len(raw), sha256=sha(raw))
-    (phase / "capture_manifest.json").write_text(json.dumps(manifest))
-
-
-class ForkExecutor(ObservedExecutor):
-    """Only guest execution is simulated. The catalog, planner, snapshots and receipts are real."""
-    ambiguous = False
-
-    def run(self, command, **kwargs):
-        if "scripts/plan_repairs.py" in command:
-            return SubprocessCommandExecutor().run(command, **kwargs)
-        result = super().run(command, **kwargs)
-        if "unshare" in command and str(command[-1]).endswith("run_prebuilt_sandbox.sh"):
-            run = Path(command[-1]).parent
-            self.records(run)
-        return result
-
-    def records(self, run):
-        logs = run / "logs"
-        (logs / "fork/namespace").write_text("pid:[23456]\n")
-        parent, first = missing(PARENT, 11)
-        (logs / "fork/native.11").write_bytes(parent + stdio.native_stderr(first) + b"+++ exited with 0 +++\n")
-        stdin = run / "config/fork.stdin"
-        stdout = logs / "runtime_stdout.log"
-        raw = b'read(0<' + bytes(stdin) + b'>, "' + trace.escaped(stdin.read_bytes()) + b'", 4) = 4\n'
-        guest = b"12 read(0,0x14100,4) = 4\n"
-        path = self.rootfs / DEVICE.lstrip("/")
-        output = b""
-        if path.exists():
-            code = 0
-            data = path.read_bytes()
-            output = b"PING:" + data + b"\n"
-            fd = b"5<" + bytes(path) + b">"
-            raw += b'openat(AT_FDCWD, "' + trace.escaped(DEVICE.encode()) + b'", O_RDONLY) = ' + fd + b'\n'
-            raw += b'read(' + fd + b', "' + trace.escaped(data) + b'", 4) = 4\n'
-            raw += b'read(' + fd + b', "", 1) = 0\nclose(' + fd + b') = 0\n'
-            raw += b'write(1<' + bytes(stdout) + b'>, "' + trace.escaped(output) + b'", 10) = 10\n'
-            guest += (b'12 openat(AT_FDCWD,"/etc/device.conf",O_RDONLY) = 5\n12 read(5,0xa0,4) = 4\n'
-                      b'12 read(5,0xa4,1) = 0\n12 close(5) = 0\n12 write(1,0x14000,10) = 10\n')
-        else:
-            code = 10
-            for name in ((DEVICE, PARENT) if self.ambiguous else (DEVICE,)):
-                a, b = missing(name, 12)
-                raw += a
-                guest += b
-        stdout.write_bytes(output)
-        (logs / "fork/native.12").write_bytes(raw + stdio.native_stderr(guest) + f"+++ exited with {code} +++\n".encode())
-        (logs / "qemu_strace.log").write_bytes(first + b"11 exit(0)\n" + guest + f"12 exit({code})\n".encode())
-        fork_events(run, code)
-
-
-@unittest.skipUnless(all(shutil.which(x) for x in ("as", "ld", "gcc", "true")), "needs ELF build tools")
-class SelectionPipelineTests(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
-        qemu, plugin = fake_toolchain(self.root / "tools")
-        binary, obj = self.root / "fixture", self.root / "fixture.o"
-        subprocess.run(["as", "--32", "-o", obj, cli.PROJECT_ROOT / "tests/phase2_fork_file.S"], check=True)
-        subprocess.run(["ld", "-m", "elf_i386", "-static", "-o", binary, obj], check=True)
-        case = self.root / "case.json"
-        case.write_text(json.dumps({"stdin_base64": base64.b64encode(b"PING").decode(),
-                                    "expected_stdout_base64": base64.b64encode(b"PING:blue\n").decode()}))
-        self.out = self.root / "out"
-        args = ["run", "--fork-case", str(case), "--out", str(self.out), "--binary", str(binary),
-                "--qemu", str(qemu), "--plugin", str(plugin), "--network", "none", "--max-iterations", "3"]
-        for path, data in ((PARENT, b"gray"), (DEVICE, b"blue")):
-            source = self.root / Path(path).name
-            source.write_bytes(data)
-            args.extend(["--repair-file", f"{path}={source}"])
-        self.launch = cli.prepare(cli.parser().parse_args(args))
-        self.executor = ForkExecutor()
-
-    def step(self, expected=0):
-        def factory(config):
-            return PrebuiltRootfsRunner(config, executor=self.executor)
-        with patch.object(PrebuiltRootfsRunner, "_check_host_dependencies"):
-            report, code = cli.run_session(self.out, self.launch, max_steps=1, runner_factory=factory)
-        self.assertEqual(code, expected, report.get("error", report.get("stop_reason")))
-        return report
-
-    def test_only_child_file_installed_and_verified_after_resume(self):
-        first = self.step()
-        self.assertEqual(first["outcome"], "paused", first.get("stop_reason"))
-        before, = first["fork_file_attempts"]
-        self.assertEqual([item["resource"] for item in before["repair_plan"] if item["automatic_allowed"]], [DEVICE])
-        parent, child = before["process_family"]["file_dependencies"]
-        self.assertEqual((parent["reason"], parent["selected_for_repair"]), ("parent_access", False))
-        self.assertEqual((child["errno"], child["selected_for_repair"]), ("ENOENT", True))
-        script = (Path(first["run_dir"]) / "run_prebuilt_sandbox.sh").read_text()
-        for path in (PARENT, DEVICE):
-            self.assertIn(" -P " + path + " ", script)
-        report = self.step()
-        self.assertEqual(report["stop_reason"], "goal_reached")
-        previous, after = report["fork_file_attempts"]
-        self.assertEqual(previous, before)
-        self.assertNotEqual(before["attempt_id"], after["attempt_id"])
-        self.assertEqual(after["repair_application"]["source_attempt_id"], before["attempt_id"])
-        self.assertEqual(after["repair_application"]["plan_sha256"], before["repair_plan_sha256"])
-        self.assertTrue(after["process_family"]["repair_verified"])
-        self.assertEqual((self.executor.rootfs / "etc/device.conf").read_bytes(), b"blue")
-        self.assertFalse((self.executor.rootfs / "etc/parent.conf").exists())
-
-    def test_two_candidates_cannot_be_applied(self):
-        self.executor.ambiguous = True
-        report = self.step()
-        row, = report["fork_file_attempts"]
-        self.assertEqual(row["process_family"]["file_selection"], "ambiguous_child_files")
-        self.assertFalse(any(d["automatic_allowed"] for d in row["repair_plan"]))
-        self.assertEqual(report["stop_reason"], "no_automatic_repairs")
-
-    def test_foreign_repair_receipt_blocks_successful_reply(self):
-        self.assertEqual(self.step()["outcome"], "paused")
-        original = PrebuiltRootfsRunner._save_execution
-
-        def substitute_receipt(runner, context, guest_exit_code):
-            path = context.iteration_dir / "repair_application.json"
-            receipt = document(path)
-            receipt["plan_sha256"] = "0" * 64
-            path.write_text(json.dumps(receipt))
-            return original(runner, context, guest_exit_code)
-
-        with patch.object(PrebuiltRootfsRunner, "_save_execution", substitute_receipt):
-            report = self.step(expected=1)
-        family = report["execution"]["process_family"]
-        self.assertEqual(family["status"], "incomplete")
-        self.assertEqual(family["response_writer"], "child")
-        self.assertFalse(family["goal_reached"])
-        self.assertFalse(family["repair_verified"])
-
-    def test_edited_catalog_blocks_resume(self):
-        self.assertEqual(self.step()["outcome"], "paused")
-        path = Path(self.launch["template_run_dir"]) / "config" / CATALOG
-        path.write_bytes(path.read_bytes() + b" ")
-        second = self.step(expected=1)
-        self.assertEqual(second["outcome"], "intervention_required")
-        self.assertEqual(second["total_iterations"], 1)

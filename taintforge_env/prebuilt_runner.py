@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ._platform import platform_module
 import fcntl
 import hashlib
 import json
@@ -419,11 +420,11 @@ class PrebuiltRootfsRunner:
             if not arm_replay:
                 finalization.run("filesystem", lambda: self._capture_observation(context, "after"))
             if (context.run_dir / "config/capsule_binding.json").is_file():
-                from .execution_capsule import finish_attempt as finish_capsule
+                finish_capsule = platform_module("execution_capsule").finish_attempt
                 finalization.run("capsule", lambda: finish_capsule(context, guest_exit_code))
             phase1_transitions = ()
             if context.execution_plan.backend == ExecutionBackendKind.QEMU_PLUGIN:
-                from .unified_runtime import finish_attempt
+                finish_attempt = platform_module("unified_runtime").finish_attempt
                 phase1_transitions = finalization.run("phase1", lambda: finish_attempt(context, guest_exit_code)) or ()
             else:
                 finalization.update("phase1", "not_applicable")
@@ -431,7 +432,7 @@ class PrebuiltRootfsRunner:
             if capsule_binding_path.is_file():
                 binding = _load_json_object(capsule_binding_path, 'capsule binding')
                 if 'network' in binding:
-                    from .network_capsule import finalize_integration
+                    finalize_integration = platform_module("network_capsule").finalize_integration
                     finalization.run('network_capsule', lambda: finalize_integration(binding))
             self._postprocess(context, finalization)
             target_evaluation = self._evaluate_target_state(context)
@@ -576,7 +577,7 @@ class PrebuiltRootfsRunner:
             config_dir.mkdir()
             logs_dir.mkdir()
             if context.execution_plan.backend == ExecutionBackendKind.QEMU_PLUGIN:
-                from .unified_runtime import prepare_attempt
+                prepare_attempt = platform_module("unified_runtime").prepare_attempt
                 prepare_attempt(context, temporary)
             if context.replay_store_path is not None:
                 self._copy_bound_replay_store(context,config_dir / "replay_store")
@@ -762,10 +763,10 @@ class PrebuiltRootfsRunner:
         qemu_setup = ""
         qemu_cleanup = ""
         if context.execution_plan.backend == ExecutionBackendKind.QEMU_PLUGIN:
-            from .unified_runtime import sandbox_fragments
+            sandbox_fragments = platform_module("unified_runtime").sandbox_fragments
             qemu_setup, qemu_cleanup, execution = sandbox_fragments(context, temporary_run_dir)
         elif context.execution_plan.backend == ExecutionBackendKind.QEMU_USER and context.execution_plan.analyzer_bundle_path:
-            from .arm_cold import sandbox_fragments
+            sandbox_fragments = platform_module("arm_cold").sandbox_fragments
             qemu_setup, qemu_cleanup, execution = sandbox_fragments(context, temporary_run_dir)
         elif context.execution_plan.backend == ExecutionBackendKind.QEMU_USER:
             qemu_host = shlex.quote(str(context.execution_plan.qemu_host_path))
@@ -858,18 +859,18 @@ exit "$status"
         binding_path = context.run_dir / "config/capsule_binding.json"
         binding = json.loads(binding_path.read_text()) if binding_path.is_file() else None
         if binding is not None and 'network' in binding:
-            from .network_capsule import bind_runtime
+            bind_runtime = platform_module("network_capsule").bind_runtime
             if network_backend is None:
                 raise PrebuiltRunnerError('network capsule requires a controlled network backend')
             command = bind_runtime(binding, command, network_backend)
         if binding is not None and "resources" in binding["settings"]:
-            from .capsule_resources import execute
+            execute = platform_module("capsule_resources").execute
             result = execute(binding, command, self.executor, cwd=self.config.project_root, check=False,
                              stdout_path=stdout_path, stderr_path=stderr_path)
         else:
             collector = nullcontext()
             if context.execution_plan.arm_coverage and not context.execution_plan.arm_coverage_threads:
-                from .arm_coverage import capture
+                capture = platform_module("arm_coverage").capture
                 collector = capture(context.run_dir, context.host_binary, context.execution_plan.arm_coverage_file)
             with collector:
                 result = self.executor.run(command,cwd=self.config.project_root,check=False,stdout_path=stdout_path,stderr_path=stderr_path)
@@ -917,7 +918,7 @@ exit "$status"
             raise PrebuiltRunnerError(
                 f"sandbox wrapper return code does not match guest exit status: wrapper={result.returncode}, guest={guest_exit}")
         if context.execution_plan.arm_coverage_threads:
-            from .arm_thread_coverage import finish_capture
+            finish_capture = platform_module("arm_thread_coverage").finish_capture
             finish_capture(context, guest_exit)
         return guest_exit
 
@@ -973,13 +974,13 @@ exit "$status"
             from .fork_observation import collect
             execution["process_family"] = collect(context, runtime["fork_case"], guest_exit_code)
         if "arm_cold" in runtime or "i386_cold" in runtime:
-            from .arm_cold import observe
+            observe = platform_module("arm_cold").observe
             arch = context.execution_plan.target.arch
             source = runtime.get("flow_input") or runtime["rebuilt_input"]
             replay = observe(context, source, guest_exit_code)
             binding = runtime[arch + "_cold"]
             if "tf_flow" in binding:
-                from .flow_pipeline import collect
+                collect = platform_module("flow_pipeline").collect
                 execution["tf_flow"] = collect(context.run_dir, binding, replay, context.execution_plan.target.sha256)
             execution.update(cold_replay=replay, stdout=f"logs/{arch}-stdout",
                              stderr=f"logs/{arch}-stderr", timed_out=replay["timed_out"])

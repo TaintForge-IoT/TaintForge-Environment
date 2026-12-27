@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ._platform import platform_module
 import hashlib
 import platform
 import shutil
@@ -172,7 +173,7 @@ class ExecutionBackendResolver:
         arch = cold[0] if cold else None
         if "phase1" in runtime or arch:
             from .elf_runtime import in_sysroot
-            from .unified_runtime import verify_bundle
+            verify_bundle = platform_module("unified_runtime").verify_bundle
             try:
                 config = runtime[arch + "_cold" if arch else "phase1"]
                 if not isinstance(config, dict) or not isinstance(config.get("bundle_path"), str) or not isinstance(config.get("bundle_sha256"), str):
@@ -187,11 +188,11 @@ class ExecutionBackendResolver:
                 if arch:
                     if arch != "arm" and (config.get("coverage") or "coverage_file" in config):
                         raise ExecutionBackendError("coverage requires ARM32")
-                    from . import arm_cold
+                    arm_cold = platform_module("arm_cold")
                     if not isinstance(config.get("coverage", False), bool):
                         raise ExecutionBackendError("ARM coverage selection must be boolean")
                     if "coverage_file" in config:
-                        from .arm_coverage import normalize_file
+                        normalize_file = platform_module("arm_coverage").normalize_file
                         coverage_file = normalize_file(config["coverage_file"])
                         if not config.get("coverage") or coverage_file != config["coverage_file"]:
                             raise ExecutionBackendError("invalid bound ARM coverage file")
@@ -207,7 +208,7 @@ class ExecutionBackendResolver:
                             or source.get("architecture") != arch or source.get(identity) != target.sha256):
                         raise ExecutionBackendError("cold execution requires a bound ELF and offline profile")
                     if flow:
-                        from .flow_pipeline import checked_spec
+                        checked_spec = platform_module("flow_pipeline").checked_spec
                         checked_spec(config["tf_flow"], host_binary)
                         if (config.get("coverage") or "replay" not in source
                                 or config.get("plugin_sha256") != manifest["flow_plugin"]["sha256"]):

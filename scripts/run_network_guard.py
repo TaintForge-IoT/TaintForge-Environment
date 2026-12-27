@@ -2,6 +2,7 @@
 """Stop the owned guest command if its network owner or responders fail."""
 from __future__ import annotations
 
+from taintforge_env._platform import platform_module
 import argparse
 import json
 import os
@@ -18,7 +19,7 @@ def run(runtime_path, command, *, result_path=None, capsule_binding=None):
     runtime = NetworkRuntimeClient(runtime_path)
     binding = None
     if capsule_binding is not None:
-        from taintforge_env.network_capsule import verify_runtime
+        verify_runtime = platform_module("network_capsule").verify_runtime
         binding = json.loads(capsule_binding.read_text())
         record = verify_runtime(binding, live=True, inside_namespace=True)
         if record['descriptor']['path'] != str(runtime_path) or binding['attempt_id'] != runtime.attempt_id:
@@ -50,7 +51,7 @@ def run(runtime_path, command, *, result_path=None, capsule_binding=None):
         if reason and process.poll() is None:
             deadline = time.monotonic() + runtime.limits.shutdown_timeout_ms / 1000
             if binding is not None:
-                from taintforge_env.network_capsule import request_cancel
+                request_cancel = platform_module("network_capsule").request_cancel
                 request_cancel(binding, reason, runtime_error=runtime_error)
                 try:
                     process.wait(timeout=max(.01, (deadline - time.monotonic()) * .6))

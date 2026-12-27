@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ._platform import platform_module
 import fcntl
 import hashlib
 import json
@@ -510,7 +511,7 @@ class EnvironmentSynthesisLoop:
 
         cold = None
         if binding.get("analyzer_bundle_path") is not None:
-            from .unified_runtime import verify_bundle
+            verify_bundle = platform_module("unified_runtime").verify_bundle
             try:
                 bundle = Path(binding["analyzer_bundle_path"])
                 runtime = json.loads(template_runtime.read_bytes())
@@ -519,7 +520,7 @@ class EnvironmentSynthesisLoop:
                 if cold is None:
                     verify_bundle(bundle, binding["analyzer_bundle_sha256"])
                 else:
-                    from . import arm_cold
+                    arm_cold = platform_module("arm_cold")
                     arm_cold.verify_bundle(bundle, binding["analyzer_bundle_sha256"], arch=arch,
                                            threads=cold.get("coverage_threads", False))
             except (OSError, ValueError, RuntimeError) as exc:
@@ -605,7 +606,7 @@ class EnvironmentSynthesisLoop:
             "artifacts_verified": True,
         }
         if cold is not None and "tf_flow" in cold and manifest.state == SessionState.COMPLETED:
-            from .flow_pipeline import verify_result
+            verify_result = platform_module("flow_pipeline").verify_result
             try:
                 report["tf_flow"] = verify_result(session, manifest.iterations[-1].index, runtime, binding)
             except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:
